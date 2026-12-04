@@ -1,31 +1,97 @@
+# 진입점: 리소스 로딩 + 게임 루프
 import time
-import random
 from PIL import Image, ImageDraw, ImageOps
+
 import config
 import hardware
+from constants import SCALE, MAP_WIDTH, MAP_HEIGHT, HUMAN3_W, HUMAN3_H, HUMAN3_SCALE
+from game import Game
+from renderer import render
+from constants import BULLET_IMG_FACING
+from constants import SCALE, MAP_WIDTH, MAP_HEIGHT, HUMAN3_FRAMES, HUMAN3_SCALE
 
-MAP_WIDTH = 720
-MAP_HEIGHT = 480
+# ================= 리소스 로딩 =================
 
-def load_sprite_frames(path, scale=2):
+def load_sprite_frames(path, scale=SCALE, flip_vertical=False,
+                       frame_w=16, frame_h=16, num_frames=None):
+    """가로 스프라이트 시트를 잘라 (오른쪽, 왼쪽) 프레임 리스트로 반환.
+    num_frames를 주면 시트 크기를 프레임 수로 나눠 한 칸 크기를 자동 계산한다."""
     sheet = Image.open(path).convert("RGBA")
-    num_frames = sheet.size[0] // 16
+    if num_frames:
+        frame_w = sheet.size[0] // num_frames
+        frame_h = sheet.size[1]
+    else:
+        num_frames = sheet.size[0] // frame_w
+
     frames_right, frames_left = [], []
     for i in range(num_frames):
-        crop_box = (i * 16, 0, (i + 1) * 16, 16)
-        frame = sheet.crop(crop_box).resize((16 * scale, 16 * scale), Image.NEAREST)
+        crop_box = (i * frame_w, 0, (i + 1) * frame_w, frame_h)
+        frame = sheet.crop(crop_box).resize((frame_w * scale, frame_h * scale), Image.NEAREST)
+        if flip_vertical:
+            frame = ImageOps.flip(frame)
         frames_right.append(frame)
         frames_left.append(ImageOps.mirror(frame))
     return frames_right, frames_left
 
-def spawn_human():
-    # 720x480 맵 전역(상단 UI 제외 영역)에서 스폰 및 이동 방향 설정
-    x = random.randint(40, MAP_WIDTH - 40)
-    y = random.randint(config.UI_HEIGHT + 30, MAP_HEIGHT - 40)
-    vx = random.choice([-2.2, -1.5, 1.5, 2.2])
-    vy = random.uniform(-1.0, 1.0)
-    return [x, y, vx, vy]
 
+def build_world_bg(path="assests/background_240.png"):
+    """화면 크기 배경을 3x2로 이어 붙여 월드 맵 배경을 만든다."""
+    base_bg = Image.open(path).convert("RGB").resize((config.WIDTH, config.HEIGHT))
+    world_bg = Image.new("RGB", (MAP_WIDTH, MAP_HEIGHT))
+    for gx in range(3):
+        for gy in range(2):
+            world_bg.paste(base_bg, (gx * config.WIDTH, gy * config.HEIGHT))
+    return world_bg
+
+def load_bullet_images(path="assests/at.png", facing=BULLET_IMG_FACING):
+    """불꽃 이미지 하나를 상하좌우 4방향으로 돌려 {(dx, dy): 이미지} 로 반환."""
+    img = Image.open(path).convert("RGBA")
+    angle_of = {"RIGHT": 0, "UP": 90, "LEFT": 180, "DOWN": 270}  # 반시계 방향 각도
+    dirs = {(1, 0): "RIGHT", (0, -1): "UP", (-1, 0): "LEFT", (0, 1): "DOWN"}
+    result = {}
+    for d, name in dirs.items():
+        angle = (angle_of[name] - angle_of[facing]) % 360
+        result[d] = img.rotate(angle, expand=True)
+    return result
+
+
+# 3) Assets.__init__ 맨 끝에 한 줄 추가
+#        self.bullet_imgs = load_bullet_images()
+
+
+
+class Assets:
+    def __init__(self):
+        self.world_bg = build_world_bg()
+        # 스테이지 1 좀비 (위아래 반전 적용)
+        self.zomb1_right, self.zomb1_left = load_sprite_frames(
+            "assests/newb_zomb_atk.png", flip_vertical=True)
+        # 스테이지 2 이상 캐릭터 (16px x 10프레임)
+        self.zomb2_right, self.zomb2_left = load_sprite_frames("assests/2player.png")
+        # 스테이지 3 좀비
+        self.zomb3_right, self.zomb3_left = load_sprite_frames("assests/3player.png")
+        # 1~2단계 인간 (16px)
+        self.human_right, self.human_left = load_sprite_frames("assests/knight_run16.png")
+                # 3단계 인간 (프레임 수 기준으로 자동 분할)
+        self.human3_right, self.human3_left = load_sprite_frames(
+            "assests/3human.png", scale=HUMAN3_SCALE, num_frames=HUMAN3_FRAMES)
+        # 총알(불꽃) 이미지, 4방향
+        self.bullet_imgs = load_bullet_images() 
+    def zombie_frames(self, stage, facing):
+        if stage >= 2:      # 3단계
+            return self.zomb3_right if facing == "RIGHT" else self.zomb3_left
+        if stage == 1:      # 2단계
+            return self.zomb2_right if facing == "RIGHT" else self.zomb2_left
+        return self.zomb1_right if facing == "RIGHT" else self.zomb1_left
+
+    def human_frames(self, stage, moving_right):
+        if stage >= 2:
+            return self.human3_right if moving_right else self.human3_left
+        return self.human_right if moving_right else self.human_left
+    
+
+
+# ================= 게임 루프 =================
 def main():
     disp = hardware.init_display()
     btns = hardware.init_inputs()
@@ -33,208 +99,31 @@ def main():
     image = Image.new("RGB", (config.WIDTH, config.HEIGHT))
     draw = ImageDraw.Draw(image)
 
-    # [배경 설정] 720x480 새 배경 파일이 있다면 아래 한 줄의 주석(#)을 풀고 타일링 코드를 지우세요.
-    # world_bg = Image.open("assests/background_720x480.png").convert("RGB").resize((MAP_WIDTH, MAP_HEIGHT))
-
-    # 임시: 기존 240x240 배경을 가로 3칸 x 세로 2칸 이어 붙여 720x480 맵 구성
-    base_bg = Image.open("assests/background_240.png").convert("RGB").resize((config.WIDTH, config.HEIGHT))
-    world_bg = Image.new("RGB", (MAP_WIDTH, MAP_HEIGHT))
-    for gx in range(3):
-        for gy in range(2):
-            world_bg.paste(base_bg, (gx * config.WIDTH, gy * config.HEIGHT))
-
-    # 스프라이트 로드
-    scale = 2
-    sprite_size = 16 * scale
-    zomb_right, zomb_left = load_sprite_frames("assests/newb_zomb_atk.png", scale=scale)
-    human_right, human_left = load_sprite_frames("assests/knight_run16.png", scale=scale)
-
-    # 맵 정중앙(360, 240)에서 좀비 시작
-    zombie_x = MAP_WIDTH // 2 - sprite_size // 2
-    zombie_y = MAP_HEIGHT // 2 - sprite_size // 2
-    speed = 6
-    facing = "RIGHT"
-    walk_tick = 0.0
-    walk_idx = 0
-
-    hp = 100
-    max_hp = 100
-    exp = 0
-    stage_names = ["1:NEWBIE", "2:NORMAL", "3:WARRIOR", "4:KING"]
-    stage = 0
-
-    human = spawn_human()
-    human_tick = 0.0
-    human_idx = 0
-
-    attack_timer = 0.0
-    attack_duration = 0.24
-    attack_cooldown = 0.0
-    idle_rest_timer = 0.0   # 1.5초 이상 가만히 있으면 자동 휴식 모드 진입
-    is_resting = False
-    game_over = False
+    assets = Assets()
+    game = Game()
 
     prev = time.monotonic()
-
     while True:
         now = time.monotonic()
         dt = now - prev
         prev = now
 
-        if attack_timer > 0:
-            attack_timer -= dt
-        if attack_cooldown > 0:
-            attack_cooldown -= dt
+        game.update(dt, btns)
+        render(image, draw, game, assets)
 
-        if game_over:
-            if not btns["CENTER"].value:
-                hp = max_hp
-                exp = 0
-                stage = 0
-                zombie_x = MAP_WIDTH // 2 - sprite_size // 2
-                zombie_y = MAP_HEIGHT // 2 - sprite_size // 2
-                human = spawn_human()
-                is_resting = False
-                idle_rest_timer = 0.0
-                game_over = False
+        try:
+            disp.image(image)
+        except OSError:
+            pass
+
+        if game.game_over:
+            time.sleep(0.1)
         else:
-            moving = False
-            if not btns["LEFT"].value:
-                zombie_x -= speed
-                facing = "LEFT"
-                moving = True
-            if not btns["RIGHT"].value:
-                zombie_x += speed
-                facing = "RIGHT"
-                moving = True
-            if not btns["UP"].value:
-                zombie_y -= speed
-                moving = True
-            if not btns["DOWN"].value:
-                zombie_y += speed
-                moving = True
+            elapsed = time.monotonic() - now
+            sleep_time = (1.0 / config.FPS) - elapsed
+            if sleep_time > 0:
+                time.sleep(sleep_time)
 
-            # 720x480 맵 경계 제한
-            zombie_x = max(8, min(MAP_WIDTH - sprite_size - 8, zombie_x))
-            zombie_y = max(config.UI_HEIGHT + 4, min(MAP_HEIGHT - sprite_size - 8, zombie_y))
-
-            # 이동하거나 공격하면 휴식 해제, 1.5초 이상 제자리 대기 시 휴식 회복
-            if moving or not btns["CENTER"].value:
-                idle_rest_timer = 0.0
-                is_resting = False
-            else:
-                idle_rest_timer += dt
-                if idle_rest_timer >= 1.5:
-                    is_resting = True
-                    hp = min(max_hp, hp + 10 * dt)  # 휴식 중 초당 10씩 회복
-
-            if moving:
-                walk_tick += dt
-                if walk_tick >= 0.1:
-                    walk_tick = 0.0
-                    walk_idx = (walk_idx + 1) % 4
-            else:
-                walk_idx = 0
-
-            # [사냥(공격)] CENTER 버튼 입력
-            if not btns["CENTER"].value and attack_cooldown <= 0:
-                attack_timer = attack_duration
-                attack_cooldown = 0.45
-                zx_center = zombie_x + sprite_size // 2
-                zy_center = zombie_y + sprite_size // 2
-                if abs(human[0] - zx_center) < 34 and abs(human[1] - zy_center) < 36:
-                    exp += 20
-                    human = spawn_human()
-                    if exp >= 100 and stage == 0:
-                        stage = 1
-                        max_hp = 130
-                        hp = max_hp
-
-            # [시민 이동 및 맵 경계 반사]
-            human[0] += human[2]
-            human[1] += human[3]
-            if human[0] < 24 or human[0] > MAP_WIDTH - 24:
-                human[2] *= -1
-            if human[1] < config.UI_HEIGHT + 20 or human[1] > MAP_HEIGHT - 24:
-                human[3] *= -1
-
-            human_tick += dt
-            if human_tick >= 0.08:
-                human_tick = 0.0
-                human_idx = (human_idx + 1) % len(human_right)
-
-            # [좀비-시민 피격 판정]
-            zx_center = zombie_x + sprite_size // 2
-            zy_center = zombie_y + sprite_size // 2
-            if abs(human[0] - zx_center) < 18 and abs(human[1] - zy_center) < 20:
-                damage = 30 if is_resting else 15
-                hp = max(0, hp - damage)
-                is_resting = False
-                idle_rest_timer = 0.0
-                human = spawn_human()
-                if hp <= 0:
-                    hp = 0
-                    game_over = True
-
-        # ================= 2D 카메라 위치 계산 (X, Y 모두 추적) =================
-        cam_x = int(zombie_x + sprite_size // 2 - config.WIDTH // 2)
-        cam_y = int(zombie_y + sprite_size // 2 - config.HEIGHT // 2)
-        cam_x = max(0, min(MAP_WIDTH - config.WIDTH, cam_x))
-        cam_y = max(0, min(MAP_HEIGHT - config.HEIGHT, cam_y))
-
-        # ================= 화면 그리기 =================
-        visible_bg = world_bg.crop((cam_x, cam_y, cam_x + config.WIDTH, cam_y + config.HEIGHT))
-        image.paste(visible_bg, (0, 0))
-
-        # 상단 고정 UI
-        draw.rectangle((0, 0, config.WIDTH, config.UI_HEIGHT), fill=(30, 35, 45))
-        draw.line((0, config.UI_HEIGHT, config.WIDTH, config.UI_HEIGHT), fill=(150, 160, 180))
-        draw.text((6, 5), f"HP:{int(hp)}", fill=(255, 100, 100))
-        hp_bar_w = int(60 * (hp / max_hp))
-        draw.rectangle((52, 6, 52 + hp_bar_w, 14), fill=(220, 50, 50))
-        draw.text((125, 5), f"EXP:{exp}", fill=(100, 220, 255))
-        draw.text((6, 21), f"STAGE:{stage_names[stage]}", fill=(150, 255, 150))
-        # 미니맵/현재 좌표 표시
-        draw.text((145, 21), f"({int(zombie_x)},{int(zombie_y)})", fill=(200, 200, 200))
-
-        # 좀비 그리기
-        if attack_timer > 0:
-            progress = 1.0 - (attack_timer / attack_duration)
-            frame_idx = 4 + min(2, int(progress * 3))
-        else:
-            frame_idx = walk_idx
-
-        current_zomb = zomb_right if facing == "RIGHT" else zomb_left
-        zombie_sprite = current_zomb[frame_idx]
-        screen_zx = int(zombie_x - cam_x)
-        screen_zy = int(zombie_y - cam_y)
-        image.paste(zombie_sprite, (screen_zx, screen_zy), zombie_sprite)
-
-        if is_resting:
-            draw.rectangle(
-                (screen_zx - 3, screen_zy - 3, screen_zx + sprite_size + 3, screen_zy + sprite_size + 3),
-                outline=(80, 180, 255), width=2
-            )
-
-        # 시민 그리기 (진행 방향에 따라 좌우 반전 적용)
-        current_human = human_right if human[2] >= 0 else human_left
-        human_sprite = current_human[human_idx]
-        screen_hx = int(human[0] - sprite_size // 2 - cam_x)
-        screen_hy = int(human[1] - sprite_size // 2 - cam_y)
-        if -sprite_size <= screen_hx <= config.WIDTH and -sprite_size <= screen_hy <= config.HEIGHT:
-            image.paste(human_sprite, (screen_hx, screen_hy), human_sprite)
-
-        if game_over:
-            draw.rectangle((30, 95, config.WIDTH - 30, 155), fill=(0, 0, 0), outline=(255, 60, 60), width=2)
-            draw.text((75, 108), "GAME OVER", fill=(255, 60, 60))
-            draw.text((52, 128), "Press CENTER to Retry", fill=(220, 220, 220))
-
-        disp.image(image)
-
-        elapsed = time.monotonic() - now
-        sleep_time = (1.0 / config.FPS) - elapsed
-        if sleep_time > 0:
-            time.sleep(sleep_time)
 
 if __name__ == "__main__":
     main()

@@ -2,13 +2,19 @@ import digitalio
 import board
 from adafruit_rgb_display import st7789
 import config
+import time
 
 def init_display():
     cs = digitalio.DigitalInOut(config.CS_PIN)
     dc = digitalio.DigitalInOut(config.DC_PIN)
     rst = digitalio.DigitalInOut(config.RST_PIN)
+
+    rst.switch_to_output()
+    rst.value = False
+    time.sleep(0.05)
+    rst.value = True
+    time.sleep(0.05)
     
-    # 백라이트 켜기
     bl = digitalio.DigitalInOut(config.BL_PIN)
     bl.switch_to_output()
     bl.value = True
@@ -18,11 +24,12 @@ def init_display():
         spi,
         width=config.WIDTH,
         height=config.HEIGHT,
-        rotation=0,
+        rotation=180,
+        y_offset=80,
         cs=cs,
         dc=dc,
         rst=rst,
-        baudrate=24000000,
+        baudrate=16000000,
     )
     return disp
 
@@ -39,4 +46,6 @@ def init_inputs():
         "LEFT": _make_btn(config.PIN_LEFT),
         "RIGHT": _make_btn(config.PIN_RIGHT),
         "CENTER": _make_btn(config.PIN_CENTER),
+        "BTN5": _make_btn(config.PIN_BTN5),  # 5번: 공격
+        "BTN6": _make_btn(config.PIN_BTN6),  # 6번: 회복(휴식)
     }

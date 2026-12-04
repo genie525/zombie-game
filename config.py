@@ -12,9 +12,11 @@ DC_PIN = board.D25
 RST_PIN = board.D24
 BL_PIN = board.D26
 
-# 조이스틱 및 버튼 핀 설정
 PIN_UP = board.D17
 PIN_DOWN = board.D22
-PIN_RIGHT = board.D27
-PIN_LEFT = board.D23
+PIN_RIGHT = board.D23
+PIN_LEFT = board.D27
 PIN_CENTER = board.D4
+
+PIN_BTN5 = board.D5
+PIN_BTN6 = board.D6
